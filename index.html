@@ -1174,19 +1174,78 @@ Reglas:
       const pctPuntosNegros = Math.min(92, Math.max(18, Math.round((sumaContrastePoros / totalPixels) * 280) + 20));
       const pctHidratacion = Math.min(92, Math.max(25, 88 - Math.round((pixelesSecos / totalPixels) * 110)));
 
-      ctx.strokeStyle = 'rgba(20, 184, 166, 0.85)';
-      ctx.lineWidth = 2;
+      // Dibujo visual diferenciado de Zona T (frente y nariz) y Zona U (mejillas y contorno)
+      ctx.save();
+
+      // 1. Marco general del ROI
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.85)';
+      ctx.lineWidth = 1.5;
       ctx.setLineDash([6, 4]);
       ctx.strokeRect(roiX, roiY, roiW, roiH);
-      ctx.fillStyle = 'rgba(20, 184, 166, 0.18)';
-      ctx.fillRect(roiX + roiW * 0.15, roiY + roiH * 0.08, roiW * 0.7, roiH * 0.20);
-      ctx.fillRect(roiX + roiW * 0.38, roiY + roiH * 0.28, roiW * 0.24, roiH * 0.44);
       ctx.setLineDash([]);
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(roiX, roiY - 22, 130, 20);
+
+      // 2. Máscara ZONA T (Frente y nariz en turquesa)
+      ctx.beginPath();
+      ctx.moveTo(roiX + roiW * 0.14, roiY + roiH * 0.06);
+      ctx.lineTo(roiX + roiW * 0.86, roiY + roiH * 0.06);
+      ctx.lineTo(roiX + roiW * 0.86, roiY + roiH * 0.25);
+      ctx.lineTo(roiX + roiW * 0.61, roiY + roiH * 0.25);
+      ctx.lineTo(roiX + roiW * 0.61, roiY + roiH * 0.68);
+      ctx.lineTo(roiX + roiW * 0.39, roiY + roiH * 0.68);
+      ctx.lineTo(roiX + roiW * 0.39, roiY + roiH * 0.25);
+      ctx.lineTo(roiX + roiW * 0.14, roiY + roiH * 0.25);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(20, 184, 166, 0.24)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(45, 212, 191, 0.95)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Etiqueta interna Zona T
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(roiX + roiW * 0.50 - 24, roiY + roiH * 0.09, 48, 16);
       ctx.fillStyle = '#5eead4';
-      ctx.font = 'bold 11px Inter, sans-serif';
-      ctx.fillText('ROI: Zona T / Zona U', roiX + 6, roiY - 8);
+      ctx.font = 'bold 10px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Zona T', roiX + roiW * 0.50, roiY + roiH * 0.09 + 11);
+
+      // 3. Máscara ZONA U (Mejillas y contorno inferior en celeste)
+      ctx.beginPath();
+      ctx.moveTo(roiX + roiW * 0.07, roiY + roiH * 0.30);
+      ctx.lineTo(roiX + roiW * 0.28, roiY + roiH * 0.30);
+      ctx.lineTo(roiX + roiW * 0.28, roiY + roiH * 0.75);
+      ctx.lineTo(roiX + roiW * 0.72, roiY + roiH * 0.75);
+      ctx.lineTo(roiX + roiW * 0.72, roiY + roiH * 0.30);
+      ctx.lineTo(roiX + roiW * 0.93, roiY + roiH * 0.30);
+      ctx.lineTo(roiX + roiW * 0.93, roiY + roiH * 0.93);
+      ctx.lineTo(roiX + roiW * 0.07, roiY + roiH * 0.93);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.95)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Etiqueta interna Zona U
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(roiX + roiW * 0.50 - 24, roiY + roiH * 0.78, 48, 16);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillText('Zona U', roiX + roiW * 0.50, roiY + roiH * 0.78 + 11);
+
+      // 4. Leyenda superior con colores de ambas zonas
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(roiX, roiY - 22, 168, 20);
+      ctx.fillStyle = '#2dd4bf';
+      ctx.fillRect(roiX + 7, roiY - 16, 8, 8);
+      ctx.fillStyle = '#5eead4';
+      ctx.fillText('Zona T', roiX + 19, roiY - 8);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(roiX + 74, roiY - 16, 8, 8);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillText('Zona U', roiX + 86, roiY - 8);
+
+      ctx.restore();
 
       await new Promise(r => setTimeout(r, 750));
       linea.classList.add('hidden');
