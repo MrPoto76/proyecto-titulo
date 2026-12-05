@@ -152,6 +152,17 @@
             </label>
           </div>
 
+          <!-- Alerta de Validación PC-01 (Sin rostro / Baja calidad) -->
+          <div id="alertaEscaner" class="hidden p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 flex items-start gap-3">
+            <span class="text-lg leading-none">⚠️</span>
+            <div class="space-y-1">
+              <p class="text-xs font-extrabold uppercase tracking-wide text-amber-800">Validación PC-01 · Rostro requerido</p>
+              <p id="textoAlertaEscaner" class="text-xs text-amber-900 leading-relaxed">
+                Se necesita un rostro centrado dentro del recuadro para realizar el análisis.
+              </p>
+            </div>
+          </div>
+
           <!-- Resultados del Escáner -->
           <div id="panelResultados" class="hidden space-y-4 pt-3 border-t border-slate-100">
             <div class="flex items-center justify-between">
@@ -387,7 +398,9 @@
     }
 
     function formatearCLP(valor) {
-      const n = parsePrecioCLP(valor);
+      const n = (typeof valor === 'number' && !isNaN(valor) && valor > 0)
+        ? Math.round(valor)
+        : parsePrecioCLP(valor);
       if (!n) return null;
       return new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP', maximumFractionDigits: 0 }).format(n);
     }
@@ -479,7 +492,6 @@
         urls.push({ base: 'aiplatform', url: vxUrl });
         urls.push({ base: 'generativelanguage', url: glUrl });
       } else if (apiKey.startsWith('AQ.')) {
-        // Las claves AQ. pueden ser de Vertex AI Express o del formato nuevo de AI Studio
         urls.push({ base: 'generativelanguage', url: glUrl });
         urls.push({ base: 'aiplatform', url: vxUrl });
       } else {
@@ -493,7 +505,6 @@
       if (modeloGeminiActivo) modelosCandidatos.push(modeloGeminiActivo);
       modelosCandidatos.push('gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash');
 
-      // También descubrir dinámicamente si hay otro modelo Flash disponible en la cuenta
       try {
         if (!modeloGeminiActivo) {
           const listRes = await fetchConTimeout(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`, {}, 4500);
@@ -949,9 +960,48 @@ Reglas:
     }
 
     // =========================================================
-    // 5. ESCÁNER FACIAL REAL (CÁMARA O FOTO SUBIDA)
+    // 5. ESCÁNER FACIAL REAL (CÁMARA O FOTO SUBIDA) + FILTRO PC-01
     // =========================================================
     let streamActivo = null;
+
+    // Punto de Control PC-01: Valida presencia real de rostro en RAM (espacio YCbCr + varianza estructural)
+    function validarPresenciaRostro(roiImageData) {
+      const data = roiImageData.data;
+      const totalPixeles = data.length / 4;
+      let pixelesPiel = 0;
+      let sumaLuma = 0;
+      let sumaLumaCuadrada = 0;
+
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+
+        const y  =  0.299 * r + 0.587 * g + 0.114 * b;
+        const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+        const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+
+        sumaLuma += y;
+        sumaLumaCuadrada += y * y;
+
+        const esTonoPiel =
+          r > 55 && g > 38 && b > 20 &&
+          r > g && r > b &&
+          Math.abs(r - g) > 8 &&
+          cb >= 77 && cb <= 128 &&
+          cr >= 133 && cr <= 175;
+
+        if (esTonoPiel) pixelesPiel++;
+      }
+
+      const ratioPiel = pixelesPiel / Math.max(1, totalPixeles);
+      const mediaLuma = sumaLuma / Math.max(1, totalPixeles);
+      const varianza = Math.max(0, (sumaLumaCuadrada / Math.max(1, totalPixeles)) - (mediaLuma * mediaLuma));
+      const desviacionLuma = Math.sqrt(varianza);
+
+      // Exige al menos 32% de tono de piel humana en el ROI y relieve facial (descarta paredes/techos)
+      return ratioPiel >= 0.32 && desviacionLuma >= 13;
+    }
 
     async function activarCamara() {
       const video = document.getElementById('videoCamara');
@@ -959,6 +1009,8 @@ Reglas:
       const placeholder = document.getElementById('placeholderVisor');
       const guia = document.getElementById('guiaFacial');
       const estado = document.getElementById('estadoCamara');
+
+      document.getElementById('alertaEscaner').classList.add('hidden');
 
       try {
         if (streamActivo) streamActivo.getTracks().forEach(t => t.stop());
@@ -1042,15 +1094,58 @@ Reglas:
     async function ejecutarAnalisisSobreCanvas(canvas) {
       const linea = document.getElementById('lineaEscaneo');
       const estado = document.getElementById('estadoCamara');
+      const alertaBox = document.getElementById('alertaEscaner');
+      const panelResultados = document.getElementById('panelResultados');
+
+      alertaBox.classList.add('hidden');
       linea.classList.remove('hidden');
       estado.textContent = 'Analizando piel...';
       estado.className = 'text-[11px] font-semibold px-2.5 py-1 rounded-full bg-teal-50 text-teal-700 border border-teal-200';
 
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       const w = canvas.width, h = canvas.height;
+      // ROI acotado a frente, nariz y mejillas (evita incluir los labios en el borde inferior)
       const roiX = Math.floor(w * 0.28), roiY = Math.floor(h * 0.18);
-      const roiW = Math.floor(w * 0.44), roiH = Math.floor(h * 0.62);
-      const imgData = ctx.getImageData(roiX, roiY, roiW, roiH).data;
+      const roiW = Math.floor(w * 0.44), roiH = Math.floor(h * 0.50);
+      const roiImageData = ctx.getImageData(roiX, roiY, roiW, roiH);
+
+      // Validación PC-01: verificar que exista un rostro humano dentro del ROI
+      if (!validarPresenciaRostro(roiImageData)) {
+        await new Promise(r => setTimeout(r, 350));
+        linea.classList.add('hidden');
+        panelResultados.classList.add('hidden');
+
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(roiX, roiY, roiW, roiH);
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#78350f';
+        ctx.fillRect(roiX, roiY - 22, 165, 20);
+        ctx.fillStyle = '#fde68a';
+        ctx.font = 'bold 11px Inter, sans-serif';
+        ctx.fillText('PC-01: Sin rostro en ROI', roiX + 6, roiY - 8);
+
+        estado.textContent = 'Rostro no detectado';
+        estado.className = 'text-[11px] font-semibold px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-300';
+        document.getElementById('textoAlertaEscaner').textContent =
+          'Se necesita un rostro centrado dentro del recuadro para realizar el análisis. Activa la cámara o sube una fotografía facial frontal con buena iluminación.';
+        alertaBox.classList.remove('hidden');
+        return;
+      }
+
+      const imgData = roiImageData.data;
+
+      // Primera pasada: calcular tono base natural de la piel para evitar saturar el enrojecimiento
+      let sumaRojoBase = 0, conteoPielBase = 0;
+      for (let i = 0; i < imgData.length; i += 16) {
+        const r = imgData[i], g = imgData[i + 1], b = imgData[i + 2];
+        if (r > 60 && r > g && r > b) {
+          sumaRojoBase += (r - g);
+          conteoPielBase++;
+        }
+      }
+      const mediaRojoPiel = conteoPielBase > 0 ? (sumaRojoBase / conteoPielBase) : 25;
 
       let totalPixels = 0, sumaLum = 0, pixelesBrillo = 0, pixelesRojos = 0, sumaContrastePoros = 0, pixelesSecos = 0;
 
@@ -1061,7 +1156,11 @@ Reglas:
         totalPixels++;
 
         if (lum > 195 && Math.abs(r - g) < 28) pixelesBrillo++;
-        if (r > 125 && (r - g) > 28 && (r - b) > 32) pixelesRojos++;
+
+        // Detecta enrojecimiento focalizado por encima del tono base natural del rostro
+        const excesoRojo = (r - g) - mediaRojoPiel;
+        if (r > 110 && excesoRojo > 13 && (r - b) > 28) pixelesRojos++;
+
         if (i + 16 < imgData.length) {
           const lumNext = 0.299 * imgData[i + 16] + 0.587 * imgData[i + 17] + 0.114 * imgData[i + 18];
           if (Math.abs(lum - lumNext) > 14 && lum < 140) sumaContrastePoros++;
@@ -1071,7 +1170,7 @@ Reglas:
 
       const lumMedia = Math.round(sumaLum / Math.max(1, totalPixels));
       const pctBrillo = Math.min(95, Math.max(15, Math.round((pixelesBrillo / totalPixels) * 260) + 18));
-      const pctAcne = Math.min(90, Math.max(12, Math.round((pixelesRojos / totalPixels) * 320) + 14));
+      const pctAcne = Math.min(88, Math.max(12, Math.round((pixelesRojos / totalPixels) * 340) + 12));
       const pctPuntosNegros = Math.min(92, Math.max(18, Math.round((sumaContrastePoros / totalPixels) * 280) + 20));
       const pctHidratacion = Math.min(92, Math.max(25, 88 - Math.round((pixelesSecos / totalPixels) * 110)));
 
@@ -1080,8 +1179,8 @@ Reglas:
       ctx.setLineDash([6, 4]);
       ctx.strokeRect(roiX, roiY, roiW, roiH);
       ctx.fillStyle = 'rgba(20, 184, 166, 0.18)';
-      ctx.fillRect(roiX + roiW * 0.15, roiY + roiH * 0.08, roiW * 0.7, roiH * 0.18);
-      ctx.fillRect(roiX + roiW * 0.38, roiY + roiH * 0.26, roiW * 0.24, roiH * 0.38);
+      ctx.fillRect(roiX + roiW * 0.15, roiY + roiH * 0.08, roiW * 0.7, roiH * 0.20);
+      ctx.fillRect(roiX + roiW * 0.38, roiY + roiH * 0.28, roiW * 0.24, roiH * 0.44);
       ctx.setLineDash([]);
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(roiX, roiY - 22, 130, 20);
@@ -1166,7 +1265,6 @@ Reglas:
       }
 
       estadoConversacion.diagnostico = { acne: pctAcne, puntosNegros: pctPuntosNegros, brillo: pctBrillo, hidratacion: pctHidratacion, perfil, activos, recomendados };
-      // Guardar el escáner en el historial del chat para que la IA recuerde el contexto al conversar
       estadoConversacion.historial.push(
         { role: 'user', text: 'Acabo de realizar el escáner facial en DermAI.' },
         { role: 'model', text: `Analicé tu escáner: perfil ${perfil} (acné ${pctAcne}%, puntos negros ${pctPuntosNegros}%, brillo ${pctBrillo}%, hidratación ${pctHidratacion}%). Te sugerí inicialmente: ${recomendados.map(r => r.nombre).join(' y ')}.` }
@@ -1175,7 +1273,7 @@ Reglas:
       document.getElementById('resumenClinico').innerHTML = resumen;
       document.getElementById('chipsActivos').innerHTML = `<span class="text-[11px] font-bold text-slate-500">Activos sugeridos:</span>` +
         activos.map(a => `<span class="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-teal-100 text-teal-800">${a}</span>`).join('');
-      document.getElementById('panelResultados').classList.remove('hidden');
+      panelResultados.classList.remove('hidden');
 
       const introChat = `
         <p>Ya analicé tu foto. Tu perfil es <strong>${escapeHtml(perfil)}</strong>:</p>
@@ -1311,7 +1409,6 @@ Reglas:
       document.getElementById('chatMensajes').scrollTop = document.getElementById('chatMensajes').scrollHeight;
     }
 
-    // Construye historial limpio estrictamente alternado (user -> model -> ... -> user)
     function construirContentsAlternados(mensajeActual) {
       const limpios = [];
       for (const m of estadoConversacion.historial.slice(-8)) {
@@ -1375,7 +1472,6 @@ Reglas importantes:
         ? `<p class="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2">⚠️ <strong>Modo local:</strong> Gemini API no respondió (${escapeHtml(motivoFallback)}). Haz clic en <button onclick="abrirModalApi()" class="underline font-bold">⚙️ API → Probar conexión</button> para activar conversación libre con IA.</p>`
         : `<p class="text-[10px] text-slate-500 bg-slate-100 rounded-lg px-2.5 py-1.5 mt-2">💡 Conecta tu clave gratuita de Gemini en <button onclick="abrirModalApi()" class="underline font-bold text-teal-700">⚙️ API</button> para conversar libremente sobre cualquier producto o duda.</p>`;
 
-      // Si el usuario menciona un producto propio o recetado por dermatólogo
       if (t.includes('dermatolog') || t.includes('estoy usando') || t.includes('se llama') || t.includes('me recet')) {
         const matchNombre = textoOriginal.match(/(?:se llama|llamado|usando)\s+([a-zA-Z0-9áéíóúñÁÉÍÓÚÑ\s\-]{2,35})/i);
         const nombreProd = matchNombre ? matchNombre[1].trim() : '';
@@ -1469,7 +1565,6 @@ Reglas importantes:
         const loadingDiv = agregarMensajeChat('ia', `<p class="text-xs text-teal-700 animate-pulse">Escribiendo respuesta...</p>`);
         try {
           const { textoLimpio, productosSugeridos } = await consultarGeminiChat(texto);
-          // Guardamos el par user/model SOLO tras respuesta exitosa (evita turnos duplicados)
           estadoConversacion.historial.push({ role: 'user', text: texto });
           estadoConversacion.historial.push({ role: 'model', text: textoLimpio });
 
